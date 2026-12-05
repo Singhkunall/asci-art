@@ -11,7 +11,7 @@
   const { cols, rows, ramp, lines, intensities, colors, eyes = [], faceCenter } = data;
   const rampLen = ramp.length - 1;
 
-  // Precompute per-cell falling-assembly physics, eye membership, and hair sway mask
+  // Precompute per-cell slow falling-assembly physics, eye membership, and hair sway mask
   const totalCells = cols * rows;
   const cellPhase = new Float32Array(totalCells);
   const cellSpeed = new Float32Array(totalCells);
@@ -37,11 +37,11 @@
       cellPhase[i] = frac * Math.PI * 2;
       cellSpeed[i] = 1.2 + frac * 2.0;
 
-      // Bottom-to-top staggered release so falling characters stack & join into the portrait
+      // Slow, gentle bottom-to-top staggered release (~18s total assembly)
       const bottomFirst = 1.0 - y / rows;
-      cellDelay[i] = bottomFirst * 5.8 + frac * 1.4;
-      cellFallDur[i] = 1.25 + frac2 * 0.65;
-      cellStartXDrift[i] = (frac2 - 0.5) * 48;
+      cellDelay[i] = bottomFirst * 12.0 + frac * 2.6;
+      cellFallDur[i] = 3.2 + frac2 * 1.6;
+      cellStartXDrift[i] = (frac2 - 0.5) * 42;
 
       // Hair sway mask
       const val = rowInt[x];
@@ -92,11 +92,11 @@
     autoZoom: true,
     manualCamera: false,
     animStart: performance.now(),
-    nextBlinkAt: 10.5,
+    nextBlinkAt: 18.5,
     blinkStart: -1,
   };
 
-  let hudTimer = setTimeout(() => hud && hud.classList.add("hidden"), 6000);
+  let hudTimer = setTimeout(() => hud && hud.classList.add("hidden"), 7000);
   function showHudBriefly() {
     if (!hud) return;
     hud.classList.remove("hidden");
@@ -118,51 +118,33 @@
 
   function replayAnimation() {
     state.animStart = performance.now();
-    state.nextBlinkAt = 10.5;
+    state.nextBlinkAt = 18.5;
     state.blinkStart = -1;
   }
 
-  // Music & optional Web Audio reactivity (safe fallback if browser blocks autoplay)
-  let audioCtx = null;
-  let analyser = null;
-  let freqData = null;
-
-  function initAnalyser() {
-    if (audioCtx || !bgm) return;
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      audioCtx = new AC();
-      const src = audioCtx.createMediaElementSource(bgm);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 64;
-      src.connect(analyser);
-      analyser.connect(audioCtx.destination);
-      freqData = new Uint8Array(analyser.frequencyBinCount);
-    } catch (_) {
-      analyser = null;
-    }
-  }
-
+  // Direct HTML5 <audio> playback (never muted by suspended AudioContext or file:// CORS)
   function updateMusicUI() {
     if (!musicBtn || !bgm) return;
-    const playing = !bgm.paused;
-    musicBtn.textContent = playing ? "♪ Playing" : "♪ Play Music";
+    const playing = !bgm.paused && !bgm.ended;
+    musicBtn.textContent = playing ? "♪ Playing" : "♪ Click anywhere to play music";
     musicBtn.classList.toggle("playing", playing);
   }
 
-  async function startMusic() {
+  function startMusic() {
     if (!bgm) return;
-    initAnalyser();
-    if (audioCtx && audioCtx.state === "suspended") {
-      try {
-        await audioCtx.resume();
-      } catch (_) {}
+    bgm.volume = 0.85;
+    const playPromise = bgm.play();
+    if (playPromise && typeof playPromise.then === "function") {
+      playPromise
+        .then(() => {
+          updateMusicUI();
+        })
+        .catch(() => {
+          updateMusicUI();
+        });
+    } else {
+      updateMusicUI();
     }
-    try {
-      await bgm.play();
-    } catch (_) {}
-    updateMusicUI();
   }
 
   function toggleMusic() {
@@ -175,6 +157,14 @@
     }
   }
 
+  if (bgm) {
+    bgm.addEventListener("play", updateMusicUI);
+    bgm.addEventListener("pause", updateMusicUI);
+    bgm.addEventListener("canplay", () => {
+      if (bgm.paused) startMusic();
+    });
+  }
+
   if (musicBtn) {
     musicBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -182,15 +172,24 @@
     });
   }
 
-  // Attempt immediate autoplay; if blocked, start seamlessly on first user interaction
+  // Attempt immediate autoplay, plus unlock on the very first user gesture
   startMusic();
-  const unlockOnce = () => {
-    if (bgm && bgm.paused) startMusic();
-    window.removeEventListener("pointerdown", unlockOnce);
-    window.removeEventListener("keydown", unlockOnce);
+  window.addEventListener("load", startMusic, { once: true });
+  const unlockMusic = () => {
+    if (bgm && bgm.paused) {
+      startMusic();
+    }
+    if (bgm && !bgm.paused) {
+      window.removeEventListener("pointerdown", unlockMusic);
+      window.removeEventListener("click", unlockMusic);
+      window.removeEventListener("touchstart", unlockMusic);
+      window.removeEventListener("keydown", unlockMusic);
+    }
   };
-  window.addEventListener("pointerdown", unlockOnce);
-  window.addEventListener("keydown", unlockOnce);
+  window.addEventListener("pointerdown", unlockMusic);
+  window.addEventListener("click", unlockMusic);
+  window.addEventListener("touchstart", unlockMusic, { passive: true });
+  window.addEventListener("keydown", unlockMusic);
 
   window.addEventListener("mousemove", (e) => {
     state.mouseActive = true;
@@ -274,7 +273,7 @@
   });
 
   function getBlinkAmount(elapsed) {
-    if (elapsed < 9.5) return 0;
+    if (elapsed < 18.0) return 0;
     if (state.blinkStart < 0 && elapsed >= state.nextBlinkAt) {
       state.blinkStart = elapsed;
     }
@@ -291,22 +290,22 @@
     return 0;
   }
 
-  // Gravity-drop curve with subtle settle bounce right at landing
-  function easeFallWithSettle(p) {
-    if (p < 0.86) {
-      const t = p / 0.86;
-      return t * t; // accelerating gravity fall
+  // Slow, floaty descent curve with a gentle settle at landing
+  function easeFallSlow(p) {
+    if (p < 0.88) {
+      const t = p / 0.88;
+      return Math.pow(t, 1.35);
     }
-    const b = (p - 0.86) / 0.14; // 0..1 settle bounce
-    return 1.0 - Math.sin(b * Math.PI) * 0.018;
+    const b = (p - 0.88) / 0.12;
+    return 1.0 - Math.sin(b * Math.PI) * 0.012;
   }
 
   function render(now) {
     const elapsed = (now - state.animStart) * 0.001;
 
-    // Gentle cinematic auto-zoom after all characters have landed (~10s)
-    if (state.autoZoom && !state.manualCamera && elapsed > 10.2) {
-      const cycle = (Math.sin((elapsed - 10.2) * 0.24 - Math.PI / 2) + 1) * 0.5;
+    // Gentle cinematic auto-zoom after full slow assembly (~18.5s)
+    if (state.autoZoom && !state.manualCamera && elapsed > 18.5) {
+      const cycle = (Math.sin((elapsed - 18.5) * 0.22 - Math.PI / 2) + 1) * 0.5;
       const baseScale = Math.min((state.width * 0.9) / cols, (state.height * 0.94) / (rows * 1.75));
       const zoomLevel = 1 + cycle * 0.48;
       state.targetZoom = zoomLevel;
@@ -323,16 +322,7 @@
     ctx.fillStyle = "#000000";
     ctx.fillRect(0, 0, state.width, state.height);
 
-    // Subtle music-reactive beat pulse when audio is playing
-    let audioPulse = 0;
-    if (analyser && freqData && bgm && !bgm.paused) {
-      analyser.getByteFrequencyData(freqData);
-      let sum = 0;
-      for (let k = 0; k < 8; k++) sum += freqData[k];
-      audioPulse = (sum / (8 * 255)) * 0.04;
-    }
-
-    const breathe = 1 + Math.sin(elapsed * 0.75) * 0.007 + audioPulse;
+    const breathe = 1 + Math.sin(elapsed * 0.75) * 0.007;
     const baseScale = Math.min((state.width * 0.9) / cols, (state.height * 0.94) / (rows * 1.75));
     const cellW = baseScale * state.zoom * breathe;
     const cellH = cellW * 1.75;
@@ -374,9 +364,8 @@
 
         const basePx = originX + x * cellW + cellW * 0.5;
         const fallProg = Math.min(1, t / cellFallDur[idx]);
-        const fallEase = easeFallWithSettle(fallProg);
+        const fallEase = easeFallSlow(fallProg);
 
-        // Start from above the top of the screen (-30px) and fall to target basePy
         const startY = -30 - (cellPhase[idx] / (Math.PI * 2)) * 90;
         let px = basePx + (1 - fallEase) * cellStartXDrift[idx];
         let py = startY + (basePy - startY) * fallEase;
@@ -384,7 +373,7 @@
         if (py < -cellH * 2 || py > state.height + cellH * 2) continue;
         if (px < -cellW * 2 || px > state.width + cellW * 2) continue;
 
-        // Flowing hair breeze (active once landed)
+        // Flowing hair breeze
         const hw = hairWeight[idx];
         if (hw > 0 && fallProg > 0.9) {
           const sway = Math.sin(elapsed * 1.45 + y * 0.12 + x * 0.05) * 3.8 * hw;
@@ -429,8 +418,7 @@
           ch = ramp[shifted];
         }
 
-        // Brief bright flash right when each character lands & joins
-        const landFlash = fallProg > 0.82 && fallProg < 1.0 ? Math.sin(((fallProg - 0.82) / 0.18) * Math.PI) * 0.35 : 0;
+        const landFlash = fallProg > 0.85 && fallProg < 1.0 ? Math.sin(((fallProg - 0.85) / 0.15) * Math.PI) * 0.28 : 0;
         const norm = Math.min(
           1,
           (baseVal / 255) * valScale * (0.87 + wave * 0.13 + cursorBoost) + landFlash
